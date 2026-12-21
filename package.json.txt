@@ -1,0 +1,17 @@
+{
+  "name": "discord-rich-presence",
+  "version": "1.0.0",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "@discordjs/voice": "^0.19.0",
+    "@snazzah/davey": "^0.1.9",
+    "discord.js": "^14.18.0",
+    "ffmpeg-static": "^5.2.0",
+    "opusscript": "^0.1.1",
+    "youtube-sr": "^4.3.11",
+    "yt-dlp-exec": "^1.0.2"
+  }
+}
