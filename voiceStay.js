@@ -1,3 +1,5 @@
+const fs = require('fs');
+const path = require('path');
 const {
   joinVoiceChannel,
   VoiceConnectionStatus,
@@ -7,77 +9,95 @@ const { Events } = require('discord.js');
 
 const GUILD_ID = '907163834597376080';
 const VOICE_CHANNEL_ID = '1409163859939557429';
+const STATS_FILE = path.join(__dirname, 'vc-stats.json');
 
 let activeConnection = null;
 let activePlayer = null;
 let isReady = false;
-let vcJoinedAt = null;
 let currentChannelId = null;
 let vcChannelName = null;
+let sessionStartedAt = null;
+let lastFlushAt = null;
 let stateListenerAttached = false;
+let flushInterval = null;
 
-function getVoiceConnection() {
-  return activeConnection;
-}
+let stats = { totalsMs: {} };
 
-function isVoiceReady() {
-  return Boolean(activeConnection && isReady && currentChannelId);
-}
-
-function attachAudioPlayer(player) {
-  activePlayer = player;
-  if (activeConnection && activePlayer) {
-    activeConnection.subscribe(activePlayer);
-  }
-}
-
-function syncFromGuildMember(guild, botUserId) {
-  const me = guild?.members?.cache?.get(botUserId);
-  const voiceChannel = me?.voice?.channel || null;
-
-  if (voiceChannel) {
-    const changed = currentChannelId !== voiceChannel.id;
-    currentChannelId = voiceChannel.id;
-    vcChannelName = voiceChannel.name;
-    if (changed || !vcJoinedAt) {
-      vcJoinedAt = Date.now();
+function loadStats() {
+  try {
+    if (fs.existsSync(STATS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(STATS_FILE, 'utf8'));
+      if (parsed && typeof parsed.totalsMs === 'object') {
+        stats.totalsMs = parsed.totalsMs;
+      }
     }
-  } else {
-    currentChannelId = null;
-    vcChannelName = null;
-    vcJoinedAt = null;
-  }
+  } catch {}
+}
+
+function saveStats() {
+  try {
+    fs.writeFileSync(STATS_FILE, JSON.stringify(stats, null, 2));
+  } catch {}
+}
+
+function commitElapsed() {
+  if (!currentChannelId || !lastFlushAt || !isReady) return;
+  const now = Date.now();
+  const delta = Math.max(0, now - lastFlushAt);
+  stats.totalsMs[currentChannelId] = (stats.totalsMs[currentChannelId] || 0) + delta;
+  lastFlushAt = now;
 }
 
 function getVoiceStatus() {
+  commitElapsed();
   const connected = Boolean(activeConnection && isReady && currentChannelId);
+  const totalMs = currentChannelId ? (stats.totalsMs[currentChannelId] || 0) : 0;
   return {
     connected,
     channelId: currentChannelId,
     channelName: connected ? vcChannelName : null,
-    joinedAt: connected ? vcJoinedAt : null
+    joinedAt: connected ? sessionStartedAt : null,
+    totalMs,
+    syncedAt: Date.now()
   };
 }
 
 function attachVoiceStateListener(client) {
   if (stateListenerAttached) return;
   stateListenerAttached = true;
+  loadStats();
+
+  flushInterval = setInterval(() => {
+    commitElapsed();
+    saveStats();
+  }, 15_000);
+  flushInterval.unref?.();
+
+  const onExit = () => {
+    commitElapsed();
+    saveStats();
+  };
+  process.on('SIGINT', onExit);
+  process.on('SIGTERM', onExit);
 
   client.on(Events.VoiceStateUpdate, (oldState, newState) => {
     if (!client.user || newState.id !== client.user.id) return;
     if (newState.guild?.id !== GUILD_ID) return;
 
+    commitElapsed();
+    saveStats();
+
     if (newState.channelId) {
-      const channelChanged = oldState.channelId !== newState.channelId;
+      const changed = currentChannelId !== newState.channelId;
       currentChannelId = newState.channelId;
       vcChannelName = newState.channel?.name || vcChannelName || newState.channelId;
-      if (channelChanged || !vcJoinedAt) {
-        vcJoinedAt = Date.now();
-      }
+      lastFlushAt = Date.now();
+      if (changed || !sessionStartedAt) sessionStartedAt = Date.now();
     } else {
       currentChannelId = null;
       vcChannelName = null;
-      vcJoinedAt = null;
+      sessionStartedAt = null;
+      lastFlushAt = null;
     }
   });
 }
@@ -100,28 +120,27 @@ async function startVoiceStay(client) {
       });
 
       activeConnection = connection;
-      if (activePlayer) {
-        connection.subscribe(activePlayer);
-      }
+      if (activePlayer) connection.subscribe(activePlayer);
 
       connection.on(VoiceConnectionStatus.Ready, async () => {
         isReady = true;
         const freshGuild = await client.guilds.fetch(GUILD_ID).catch(() => guild);
-        await freshGuild.members.fetch(client.user.id).catch(() => null);
-        syncFromGuildMember(freshGuild, client.user.id);
+        const me = await freshGuild.members.fetch(client.user.id).catch(() => null);
+        const liveVc = me?.voice?.channel || channel;
 
-        if (!currentChannelId) {
-          currentChannelId = VOICE_CHANNEL_ID;
-          vcChannelName = channel?.name || VOICE_CHANNEL_ID;
-          if (!vcJoinedAt) vcJoinedAt = Date.now();
-        }
-        if (activePlayer) {
-          connection.subscribe(activePlayer);
-        }
-        console.log(`Voice connection READY in channel ${currentChannelId} (${vcChannelName})`);
+        currentChannelId = liveVc?.id || VOICE_CHANNEL_ID;
+        vcChannelName = liveVc?.name || VOICE_CHANNEL_ID;
+        const now = Date.now();
+        if (!sessionStartedAt) sessionStartedAt = now;
+        lastFlushAt = now;
+
+        if (activePlayer) connection.subscribe(activePlayer);
+        saveStats();
       });
 
       connection.on(VoiceConnectionStatus.Disconnected, async () => {
+        commitElapsed();
+        saveStats();
         isReady = false;
         try {
           await Promise.race([
@@ -129,26 +148,22 @@ async function startVoiceStay(client) {
             entersState(connection, VoiceConnectionStatus.Connecting, 5000)
           ]);
         } catch {
-          vcJoinedAt = null;
-          currentChannelId = null;
-          vcChannelName = null;
+          sessionStartedAt = null;
+          lastFlushAt = null;
           connection.destroy();
           setTimeout(connect, 3000);
         }
       });
 
       connection.on(VoiceConnectionStatus.Destroyed, () => {
+        commitElapsed();
+        saveStats();
         isReady = false;
-        vcJoinedAt = null;
-        currentChannelId = null;
-        vcChannelName = null;
+        sessionStartedAt = null;
+        lastFlushAt = null;
       });
-    } catch (err) {
+    } catch {
       isReady = false;
-      vcJoinedAt = null;
-      currentChannelId = null;
-      vcChannelName = null;
-      console.error('Voice connection failed, retrying in 5s:', err);
       setTimeout(connect, 5000);
     }
   };
@@ -158,8 +173,11 @@ async function startVoiceStay(client) {
 
 module.exports = {
   startVoiceStay,
-  getVoiceConnection,
-  isVoiceReady,
-  attachAudioPlayer,
+  getVoiceConnection: () => activeConnection,
+  isVoiceReady: () => Boolean(activeConnection && isReady && currentChannelId),
+  attachAudioPlayer: (player) => {
+    activePlayer = player;
+    if (activeConnection && activePlayer) activeConnection.subscribe(activePlayer);
+  },
   getVoiceStatus
 };
