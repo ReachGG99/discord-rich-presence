@@ -255,14 +255,14 @@ client.once(Events.ClientReady, async (readyClient) => {
   }
 
   await readyClient.application.edit({
-    description: 'run by reach https://guns.lol/reachdawg'
+    description: 'run by reach https://reachdawg.devs.surf'
   }).catch(() => {});
 
   readyClient.user.setPresence({
     status: 'online',
     activities: [
       {
-        name: 'guns.lol/reachdawg',
+        name: 'https://reachdawg.devs.surf',
         type: ActivityType.Listening,
         details: 'reachdawg',
         state: 'klcselx',
@@ -385,9 +385,9 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder()
-        .setLabel('guns.lol')
+        .setLabel('About.')
         .setStyle(ButtonStyle.Link)
-        .setURL('https://guns.lol/reachdawg'),
+        .setURL('https://reachdawg.devs.surf'),
       new ButtonBuilder()
         .setLabel('GitHub')
         .setStyle(ButtonStyle.Link)
