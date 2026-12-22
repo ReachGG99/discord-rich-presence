@@ -1,3 +1,4 @@
+const express = require('express');
 const {
   Client,
   GatewayIntentBits,
@@ -12,7 +13,7 @@ const {
   ButtonBuilder,
   ButtonStyle
 } = require('discord.js');
-const { startVoiceStay } = require('./voiceStay');
+const { startVoiceStay, getVoiceStatus } = require('./voiceStay');
 const { enqueueSong, skipSong, stopMusic, getQueueStatus } = require('./music');
 
 const client = new Client({
@@ -25,9 +26,47 @@ const client = new Client({
 });
 
 const GUILD_ID = '907163834597376080';
-const OWNER_ID = 'YOUR_DISCORD_USER_ID';
+const OWNER_ID = (process.env.DISCORD_OWNER_ID || '1058688233782902846').trim();
 const IMAGE_URL = 'https://raw.githubusercontent.com/reachdawgzz/discord-rich-presence/main/IMG_3818.jpeg';
 const AI_PREFIX = '~';
+const BOT_STARTED_AT = Date.now();
+const BOT_STATUS_SECRET = (process.env.BOT_STATUS_SECRET || '').trim();
+
+const app = express();
+const PORT = Number(process.env.PORT) || 3000;
+
+app.get('/', (_req, res) => {
+  res.json({ ok: true, service: 'discord-rich-presence', online: client.isReady() });
+});
+
+app.get('/bot-status', async (req, res) => {
+  if (BOT_STATUS_SECRET && req.get('x-bot-secret') !== BOT_STATUS_SECRET) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
+
+  let owner = null;
+  try {
+    const user = await client.users.fetch(OWNER_ID);
+    owner = {
+      id: user.id,
+      username: user.username,
+      globalName: user.globalName || user.username,
+      avatarUrl: user.displayAvatarURL({ extension: 'png', size: 256 })
+    };
+  } catch {}
+
+  res.json({
+    online: client.isReady(),
+    pingMs: Number.isFinite(client.ws.ping) ? Math.round(client.ws.ping) : -1,
+    startedAt: BOT_STARTED_AT,
+    vc: getVoiceStatus(),
+    owner
+  });
+});
+
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`Bot status HTTP server listening on port ${PORT}`);
+});
 
 const PROMPT_GUARD_MODELS = [
   'meta-llama/llama-prompt-guard-2-86m',
@@ -143,9 +182,7 @@ async function checkPromptGuard(apiKey, prompt) {
         }
         return { blocked: false };
       }
-    } catch {
-      // Fail open if guard model is rate-limited or unavailable
-    }
+    } catch {}
   }
 
   return { blocked: false };
@@ -296,9 +333,7 @@ client.on(Events.MessageCreate, async (message) => {
         repliedToBot = true;
         previousBotText = referencedMsg.content;
       }
-    } catch {
-      // Ignore deleted/inaccessible references
-    }
+    } catch {}
   }
 
   if (!startsWithPrefix && !repliedToBot) return;
@@ -330,7 +365,6 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
   if (interaction.commandName === 'play') {
     const query = interaction.options.getString('song');
-
     try {
       await interaction.deferReply();
     } catch (err) {
