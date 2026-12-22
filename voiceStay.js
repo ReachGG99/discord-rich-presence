@@ -10,6 +10,8 @@ const VOICE_CHANNEL_ID = '1409163859939557429';
 let activeConnection = null;
 let activePlayer = null;
 let isReady = false;
+let vcJoinedAt = null;
+let vcChannelName = VOICE_CHANNEL_ID;
 
 function getVoiceConnection() {
   return activeConnection;
@@ -26,11 +28,23 @@ function attachAudioPlayer(player) {
   }
 }
 
+function getVoiceStatus() {
+  return {
+    connected: Boolean(activeConnection && isReady),
+    channelId: VOICE_CHANNEL_ID,
+    channelName: vcChannelName,
+    joinedAt: isReady ? vcJoinedAt : null
+  };
+}
+
 async function startVoiceStay(client) {
   const connect = async () => {
     isReady = false;
     try {
       const guild = await client.guilds.fetch(GUILD_ID);
+      const channel = await guild.channels.fetch(VOICE_CHANNEL_ID).catch(() => null);
+      if (channel?.name) vcChannelName = channel.name;
+
       const connection = joinVoiceChannel({
         channelId: VOICE_CHANNEL_ID,
         guildId: guild.id,
@@ -46,6 +60,7 @@ async function startVoiceStay(client) {
 
       connection.on(VoiceConnectionStatus.Ready, () => {
         isReady = true;
+        if (!vcJoinedAt) vcJoinedAt = Date.now();
         if (activePlayer) {
           connection.subscribe(activePlayer);
         }
@@ -60,6 +75,7 @@ async function startVoiceStay(client) {
             entersState(connection, VoiceConnectionStatus.Connecting, 5000)
           ]);
         } catch {
+          vcJoinedAt = null;
           connection.destroy();
           setTimeout(connect, 3000);
         }
@@ -67,11 +83,13 @@ async function startVoiceStay(client) {
 
       connection.on(VoiceConnectionStatus.Destroyed, () => {
         isReady = false;
+        vcJoinedAt = null;
       });
 
       console.log(`Connected to voice channel ${VOICE_CHANNEL_ID}`);
     } catch (err) {
       isReady = false;
+      vcJoinedAt = null;
       console.error('Voice connection failed, retrying in 5s:', err);
       setTimeout(connect, 5000);
     }
@@ -84,5 +102,6 @@ module.exports = {
   startVoiceStay,
   getVoiceConnection,
   isVoiceReady,
-  attachAudioPlayer
+  attachAudioPlayer,
+  getVoiceStatus
 };
